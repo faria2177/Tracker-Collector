@@ -24,7 +24,8 @@ object InfoDialogs {
         icon: Int, tileBg: Int, tint: Int,
         title: String, subtitle: String,
         rows: List<Row>,
-        linkLabel: String? = null, url: String? = null
+        linkLabel: String? = null, url: String? = null,
+        onLink: (() -> Unit)? = null
     ) {
         val d = DialogInfoBinding.inflate(a.layoutInflater)
         d.icon.setImageResource(icon)
@@ -42,7 +43,9 @@ object InfoDialogs {
         val builder = MaterialAlertDialogBuilder(a)
             .setView(d.root)
             .setPositiveButton("OK", null)
-        if (linkLabel != null && url != null) builder.setNeutralButton(linkLabel) { _, _ -> open(a, url) }
+        if (linkLabel != null && (url != null || onLink != null)) builder.setNeutralButton(linkLabel) { _, _ ->
+            if (onLink != null) onLink() else open(a, url!!)
+        }
         builder.show()
     }
 
@@ -66,7 +69,8 @@ object InfoDialogs {
             Row("2", "Or pick photos", "Tap Gallery to read sheets you already photographed, or share an image to Tracker Collector from any app."),
             Row("3", "Check and save", "SL, name, designation and mobile number are read for every row. Untick wrong rows and tap Save. Numbers already saved are skipped as duplicates."),
             Row("4", "Fix if needed", "Tap any entry to edit or delete it. Use + to add an entry by hand. Search finds name, designation or mobile."),
-            Row("5", "Preview and export", "Preview shows the exact Excel and Word layout. Tap Excel or Word to save the file to Download/TrackerCollector and open or share it.")
+            Row("5", "Preview and export", "Preview shows the exact Excel and Word layout. Tap Excel or Word to save the file to Download/TrackerCollector and open or share it."),
+            Row("6", "Updates", "When a new version is out you get a notification. Tap Download — the APK is saved in Download/TrackerCollector and the installer opens.")
         )
     )
 
@@ -83,16 +87,16 @@ object InfoDialogs {
         "GitHub", REPO_URL
     )
 
-    fun version(a: Activity) {
+    fun version(a: Activity, onCheckUpdate: () -> Unit) {
         val (name, code) = versionInfo(a)
         show(
             a, R.drawable.ic_update, R.drawable.bg_tile_blue, R.color.tile_blue_icon,
             "Version $name", "Build $code",
             listOf(
                 Row("✓", "Installed", "Tracker Collector $name (build $code)"),
-                Row("↻", "Updates", "New versions are published on GitHub Releases. Install the new APK over this one — your saved entries stay.")
+                Row("↻", "Updates", "The app checks for new versions automatically and shows a notification. Updates are saved in Download/TrackerCollector and install over this version — your entries stay.")
             ),
-            "Check update", RELEASES_URL
+            "Check update", null, onCheckUpdate
         )
     }
 

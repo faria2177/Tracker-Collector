@@ -1,6 +1,13 @@
 package com.trackercollector.app
 
+import android.Manifest
 import android.app.Activity
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.provider.Settings
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.Uri
@@ -36,6 +43,11 @@ import com.trackercollector.app.export.ExportUi
 import com.trackercollector.app.ui.setupLightBars
 import com.trackercollector.app.ocr.OcrProcessor
 import com.trackercollector.app.ui.RecordAdapter
+import com.trackercollector.app.update.UpdateChecker
+import com.trackercollector.app.update.UpdateDownloader
+import com.trackercollector.app.update.UpdateInfo
+import com.trackercollector.app.update.UpdateNotifier
+import com.trackercollector.app.update.UpdateWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,6 +110,112 @@ class MainActivity : AppCompatActivity() {
         reload()
         handleShareIntent(intent)
         if (savedInstanceState == null && App.firstTutorial(this)) InfoDialogs.tutorial(this)
+
+        // ---- updates
+        UpdateWorker.schedule(this)
+        ContextCompat.registerReceiver(
+            this, downloadDone, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED
+        )
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (savedInstanceState == null) checkForUpdate(manual = intent.getBooleanExtra(UpdateNotifier.EXTRA_SHOW_UPDATE, false))
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    private var pendingUpdate: UpdateInfo? = null
+    private var updateDialogShown = false
+
+    private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val u = pendingUpdate
+        if (ok && u != null) startUpdateDownload(u) else if (!ok) snack("Storage permission is needed to save the update")
+    }
+
+    private val downloadDone = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val id = i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id == -1L || id != UpdateChecker.downloadId(c)) return
+            val uri = UpdateDownloader.finishedUri(c, id)
+            if (uri == null) { snack("Update download failed. Try again."); return }
+            installUpdate(uri)
+        }
+    }
+
+    private fun checkForUpdate(manual: Boolean) {
+        if (manual) snack("Checking for updates…")
+        lifecycleScope.launch {
+            val latest = UpdateChecker.latest()
+            if (latest == null) {
+                if (manual) snack("Could not check for updates. Check your internet connection.")
+                return@launch
+            }
+            if (latest.versionCode <= UpdateChecker.installedCode(this@MainActivity)) {
+                if (manual) info("You're up to date", "Tracker Collector v${latest.versionName} is the latest version.")
+                return@launch
+            }
+            if (!UpdateChecker.wasNotified(this@MainActivity, latest.tag)) {
+                UpdateNotifier.notifyAvailable(this@MainActivity, latest)
+                UpdateChecker.markNotified(this@MainActivity, latest.tag)
+            }
+            showUpdateDialog(latest)
+        }
+    }
+
+    private fun showUpdateDialog(u: UpdateInfo) {
+        if (updateDialogShown || isFinishing) return
+        updateDialogShown = true
+        val installed = packageManager.getPackageInfo(packageName, 0).versionName
+        // Release body = commit message; show its first line as "What's new".
+        val notes = u.notes.lines().firstOrNull { it.isNotBlank() }?.let { "What's new: $it" }.orEmpty()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Update available")
+            .setMessage(
+                "Version ${u.versionName} is ready (you have $installed).\n\n" +
+                    (if (notes.isNotBlank()) "$notes\n\n" else "") +
+                    "It will be saved in Download/${UpdateDownloader.FOLDER} and then installed."
+            )
+            .setPositiveButton("Download") { _, _ -> startUpdateDownload(u) }
+            .setNegativeButton("Later", null)
+            .setOnDismissListener { updateDialogShown = false }
+            .show()
+    }
+
+    private fun startUpdateDownload(u: UpdateInfo) {
+        if (Build.VERSION.SDK_INT < 29 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingUpdate = u
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        try {
+            UpdateDownloader.start(this, u)
+            snack("Downloading v${u.versionName} to Download/${UpdateDownloader.FOLDER}…")
+        } catch (e: Exception) {
+            info("Download failed", e.message ?: e.toString())
+        }
+    }
+
+    private fun installUpdate(apk: Uri) {
+        if (!packageManager.canRequestPackageInstalls()) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Allow installing updates")
+                .setMessage("The update is saved in Download/${UpdateDownloader.FOLDER}.\n\nTo install it, allow Tracker Collector to install apps, then come back and tap the \"Update downloaded\" notification.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Later", null)
+                .show()
+            return
+        }
+        try {
+            startActivity(UpdateDownloader.installIntent(apk))
+        } catch (e: Exception) {
+            snack("Open Download/${UpdateDownloader.FOLDER} to install the update")
+        }
     }
 
     private fun showMoreMenu(anchor: View) {
@@ -111,7 +229,7 @@ class MainActivity : AppCompatActivity() {
                     R.id.action_dark -> App.setDark(this@MainActivity, !App.isDark(this@MainActivity))
                     R.id.action_tutorial -> InfoDialogs.tutorial(this@MainActivity)
                     R.id.action_credit -> InfoDialogs.credit(this@MainActivity)
-                    R.id.action_version -> InfoDialogs.version(this@MainActivity)
+                    R.id.action_version -> InfoDialogs.version(this@MainActivity) { checkForUpdate(manual = true) }
                     R.id.action_about -> InfoDialogs.about(this@MainActivity)
                 }
                 true
@@ -122,9 +240,11 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShareIntent(intent)
+        if (intent.getBooleanExtra(UpdateNotifier.EXTRA_SHOW_UPDATE, false)) checkForUpdate(manual = true)
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(downloadDone) } catch (_: Exception) {}
         ocr.close()
         super.onDestroy()
     }

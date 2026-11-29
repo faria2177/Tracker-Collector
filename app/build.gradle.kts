@@ -20,7 +20,17 @@ android {
     }
 
     signingConfigs {
-        // Fixed key committed in the repo so every new APK installs over the old one.
+        // Release key: provided by CI through GitHub secrets (never committed).
+        val relFile = System.getenv("RELEASE_STORE_FILE")
+        if (!relFile.isNullOrBlank() && file(relFile).exists()) {
+            create("release") {
+                storeFile = file(relFile)
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
+        // Fallback key committed in the repo (local / AndroidIDE builds, or CI without secrets).
         create("shared") {
             storeFile = file("tracker-debug.keystore")
             storePassword = "android"
@@ -35,7 +45,7 @@ android {
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("shared")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("shared")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -62,6 +72,7 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     // On-device OCR (bundled model, works offline)
     implementation("com.google.mlkit:text-recognition:16.0.1")
