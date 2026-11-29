@@ -119,7 +119,19 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        if (savedInstanceState == null) checkForUpdate(manual = intent.getBooleanExtra(UpdateNotifier.EXTRA_SHOW_UPDATE, false))
+        if (intent.getBooleanExtra(UpdateNotifier.EXTRA_SHOW_UPDATE, false)) checkForUpdate(manual = true)
+    }
+
+    private var lastAutoCheck = 0L
+
+    override fun onResume() {
+        super.onResume()
+        // Check every time the app comes to the front (at most every 10 minutes).
+        val now = System.currentTimeMillis()
+        if (now - lastAutoCheck > 10 * 60_000L) {
+            lastAutoCheck = now
+            checkForUpdate(manual = false)
+        }
     }
 
     // ------------------------------------------------------------------ updates
@@ -153,13 +165,15 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             if (latest.versionCode <= UpdateChecker.installedCode(this@MainActivity)) {
-                if (manual) info("You're up to date", "Tracker Collector v${latest.versionName} is the latest version.")
+                if (manual) {
+                    info("You're up to date", "Tracker Collector v${latest.versionName} is the latest version." +
+                        if (!UpdateNotifier.enabled(this@MainActivity)) "\n\nNote: notifications are off for this app, so future update alerts will not appear." else "")
+                }
                 return@launch
             }
-            if (!UpdateChecker.wasNotified(this@MainActivity, latest.tag)) {
+            if (!UpdateChecker.wasNotified(this@MainActivity, latest.tag) &&
                 UpdateNotifier.notifyAvailable(this@MainActivity, latest)
-                UpdateChecker.markNotified(this@MainActivity, latest.tag)
-            }
+            ) UpdateChecker.markNotified(this@MainActivity, latest.tag)
             showUpdateDialog(latest)
         }
     }
@@ -179,8 +193,41 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("Download") { _, _ -> startUpdateDownload(u) }
             .setNegativeButton("Later", null)
-            .setOnDismissListener { updateDialogShown = false }
+            .setOnDismissListener {
+                updateDialogShown = false
+                if (!UpdateNotifier.enabled(this)) askEnableNotifications()
+            }
             .show()
+    }
+
+    private var askedNotif = false
+
+    /** Update notifications are off — offer to open this app's notification settings. */
+    private fun askEnableNotifications() {
+        if (askedNotif || isFinishing) return
+        askedNotif = true
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Turn on notifications")
+            .setMessage("Notifications are off for Tracker Collector, so update alerts cannot appear. Turn them on to get notified when a new version is released.")
+            .setPositiveButton("Turn on") { _, _ ->
+                if (Build.VERSION.SDK_INT >= 33 && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                    !notifAskedBefore()
+                ) {
+                    notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun notifAskedBefore(): Boolean {
+        val p = getSharedPreferences("updates", MODE_PRIVATE)
+        val asked = p.getBoolean("notif_asked", false)
+        p.edit().putBoolean("notif_asked", true).apply()
+        return asked
     }
 
     private fun startUpdateDownload(u: UpdateInfo) {

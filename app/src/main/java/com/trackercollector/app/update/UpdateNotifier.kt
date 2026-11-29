@@ -27,7 +27,7 @@ object UpdateNotifier {
             val nm = c.getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CHANNEL) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT)
+                    NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_HIGH)
                         .apply { description = "New version of Tracker Collector" }
                 )
             }
@@ -37,8 +37,12 @@ object UpdateNotifier {
     private fun canPost(c: Context) = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun notifyAvailable(c: Context, u: UpdateInfo) {
-        if (!canPost(c)) return
+    /** Notifications allowed for this app (permission + not switched off in system settings). */
+    fun enabled(c: Context) = canPost(c) && NotificationManagerCompat.from(c).areNotificationsEnabled()
+
+    /** Returns true only if the notification was really posted. */
+    fun notifyAvailable(c: Context, u: UpdateInfo): Boolean {
+        if (!enabled(c)) return false
         channel(c)
         val open = Intent(c, MainActivity::class.java)
             .putExtra(EXTRA_SHOW_UPDATE, true)
@@ -51,7 +55,11 @@ object UpdateNotifier {
             .setContentIntent(pi)
             .setAutoCancel(true)
             .build()
-        try { NotificationManagerCompat.from(c).notify(ID_AVAILABLE, n) } catch (_: SecurityException) {}
+        return try {
+            NotificationManagerCompat.from(c).notify(ID_AVAILABLE, n); true
+        } catch (_: SecurityException) {
+            false
+        }
     }
 
     fun notifyReady(c: Context, apk: Uri, name: String) {
