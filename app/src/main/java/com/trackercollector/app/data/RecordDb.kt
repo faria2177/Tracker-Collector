@@ -75,8 +75,10 @@ class RecordDb(context: Context) : SQLiteOpenHelper(context, "tracker.db", null,
         /** Normalises any Bangladeshi number to 01XXXXXXXXX, or null if invalid. */
         fun normalizeMobile(raw: String): String? {
             val d = raw.filter { it.isDigit() }
-            val m = Regex("(?:88)?(01[3-9]\\d{8})$").find(d) ?: return null
-            return m.groupValues[1]
+            Regex("(?:88)?(01[3-9]\\d{8})$").find(d)?.let { return it.groupValues[1] }
+            // Written without the leading 0 (e.g. 1686556444) → add it back.
+            Regex("^(?:88)?(1[3-9]\\d{8})$").find(d)?.let { return "0" + it.groupValues[1] }
+            return null
         }
     }
 }

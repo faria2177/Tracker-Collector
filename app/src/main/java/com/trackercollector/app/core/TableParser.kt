@@ -34,6 +34,15 @@ object TableParser {
     private val KEEP_SYMBOLS = setOf("-", "&", "/")
 
     private val MOBILE = Regex("(?:\\+?88)?(01[3-9]\\d{8})")
+    /** Number written without the leading 0, e.g. 1686556444 or 8801686556444 → 01686556444. */
+    private val MOBILE_NO_ZERO = Regex("^(?:88)?(1[3-9]\\d{8})$")
+
+    /** Returns a normalised 11-digit mobile (01XXXXXXXXX) found in a digit string, or null. */
+    fun matchMobile(digits: String): String? {
+        MOBILE.find(digits)?.let { return it.groupValues[1] }
+        MOBILE_NO_ZERO.find(digits)?.let { return "0" + it.groupValues[1] }
+        return null
+    }
 
     private val NAME_KEYS = listOf("name", "applicant", "customer name", "client", "নাম")
     private val DESIG_KEYS = listOf("designation", "desig", "position", "post", "occupation", "profession", "পদবি", "পদবী", "পেশা")
@@ -100,12 +109,12 @@ object TableParser {
                     if (acc.length + n.length > 14) break
                     acc += n; box = box.union(ws[j].box); j++
                 }
-                val m = MOBILE.find(acc) ?: MOBILE.find(d)
-                if (m != null) {
-                    val num = m.groupValues[1]
-                    val useBox = if (MOBILE.find(d) != null) ws[i].box else box
+                val single = matchMobile(d)
+                val num = single ?: matchMobile(acc)
+                if (num != null) {
+                    val useBox = if (single != null) ws[i].box else box
                     out += Anchor(num, useBox, OcrWord(num, useBox))
-                    i = if (MOBILE.find(d) != null) i + 1 else j
+                    i = if (single != null) i + 1 else j
                 } else i++
             }
         }
