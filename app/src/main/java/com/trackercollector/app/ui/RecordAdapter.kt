@@ -29,7 +29,7 @@ class RecordAdapter(private val onClick: (Record) -> Unit) : RecyclerView.Adapte
         h.b.txtSl.text = sl.toString()
         h.b.txtName.text = r.name.ifBlank { "(no name)" }
         h.b.txtDesignation.text = r.designation.ifBlank { "(no designation)" }
-        h.b.txtMobile.text = r.mobile
+        h.b.txtMobile.text = r.mobile.ifBlank { "(no mobile)" }
         h.b.txtDocSl.visibility = if (r.serial.isBlank()) View.GONE else View.VISIBLE
         h.b.txtDocSl.text = "Doc SL ${r.serial}"
         h.b.root.setOnClickListener { onClick(r) }

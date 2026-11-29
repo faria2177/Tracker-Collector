@@ -18,21 +18,44 @@ data class Record(
  * Local storage. The mobile number is UNIQUE, so the same person is never saved twice,
  * even when the same sheet is scanned again.
  */
-class RecordDb(context: Context) : SQLiteOpenHelper(context, "tracker.db", null, 1) {
+class RecordDb(context: Context) : SQLiteOpenHelper(context, "tracker.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
+        createTable(db)
+    }
+
+    /** Mobile may be empty; a non-empty mobile is unique (partial unique index). */
+    private fun createTable(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE records(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 serial TEXT NOT NULL DEFAULT '',
                 name TEXT NOT NULL DEFAULT '',
                 designation TEXT NOT NULL DEFAULT '',
-                mobile TEXT NOT NULL UNIQUE,
+                mobile TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL)"""
         )
+        db.execSQL("CREATE UNIQUE INDEX idx_records_mobile ON records(mobile) WHERE mobile <> ''")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            // v1 had "mobile NOT NULL UNIQUE" – rebuild so rows without a mobile are allowed.
+            db.beginTransaction()
+            try {
+                db.execSQL("ALTER TABLE records RENAME TO records_old")
+                createTable(db)
+                db.execSQL(
+                    "INSERT INTO records(id, serial, name, designation, mobile, created_at) " +
+                        "SELECT id, serial, name, designation, mobile, created_at FROM records_old"
+                )
+                db.execSQL("DROP TABLE records_old")
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
 
     fun all(): List<Record> = readableDatabase.rawQuery(
         "SELECT id, serial, name, designation, mobile, created_at FROM records ORDER BY id", null
@@ -46,14 +69,34 @@ class RecordDb(context: Context) : SQLiteOpenHelper(context, "tracker.db", null,
         "SELECT 1 FROM records WHERE mobile = ? LIMIT 1", arrayOf(mobile)
     ).use { it.moveToFirst() }
 
-    /** Returns false when the mobile number already exists (duplicate). */
+    /** Entry without a mobile: same name + designation already saved? */
+    fun nameExists(name: String, designation: String, exceptId: Long = -1): Boolean {
+        val key = key(name, designation)
+        if (key == "|") return false
+        return readableDatabase.rawQuery("SELECT id, name, designation FROM records", null).use { c ->
+            var found = false
+            while (c.moveToNext()) if (c.getLong(0) != exceptId && key(c.getString(1), c.getString(2)) == key) { found = true; break }
+            found
+        }
+    }
+
+    /** Duplicate check for any entry: by mobile, or by name + designation when mobile is empty. */
+    fun isDuplicate(r: Record): Boolean =
+        if (r.mobile.isNotBlank()) mobileExistsExcept(r.mobile, r.id) else nameExists(r.name, r.designation, r.id)
+
+    private fun mobileExistsExcept(mobile: String, exceptId: Long): Boolean = readableDatabase.rawQuery(
+        "SELECT 1 FROM records WHERE mobile = ? AND id <> ? LIMIT 1", arrayOf(mobile, exceptId.toString())
+    ).use { it.moveToFirst() }
+
+    /** Returns false when it is a duplicate. */
     fun insert(r: Record): Boolean {
+        if (isDuplicate(r)) return false
         val id = writableDatabase.insertWithOnConflict("records", null, values(r), SQLiteDatabase.CONFLICT_IGNORE)
         return id != -1L
     }
 
     /** Returns false when the new mobile number belongs to another record. */
-    fun update(r: Record): Boolean = try {
+    fun update(r: Record): Boolean = if (isDuplicate(r)) false else try {
         writableDatabase.update("records", values(r), "id = ?", arrayOf(r.id.toString())) > 0
     } catch (e: android.database.sqlite.SQLiteConstraintException) {
         false
@@ -72,6 +115,10 @@ class RecordDb(context: Context) : SQLiteOpenHelper(context, "tracker.db", null,
     }
 
     companion object {
+        private fun key(name: String, designation: String) =
+            name.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "") + "|" +
+                designation.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+
         /** Normalises any Bangladeshi number to 01XXXXXXXXX, or null if invalid. */
         fun normalizeMobile(raw: String): String? {
             val d = raw.filter { it.isDigit() }

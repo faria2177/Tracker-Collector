@@ -79,16 +79,25 @@ object TableParser {
         val h = median(allWords.map { it.box.height }).coerceAtLeast(4f)
 
         val mobiles = findMobiles(clean)
-        if (mobiles.isEmpty()) return emptyList()
-
         val header = findHeader(clean, mobiles, h)
-        val rows = if (header != null) parseWithHeader(allWords, mobiles, header, h)
-        else parseWithoutHeader(clean, mobiles, h)
+        val rows = when {
+            header != null -> parseWithHeader(allWords, mobiles, header, h)
+            mobiles.isNotEmpty() -> parseWithoutHeader(clean, mobiles, h)
+            else -> emptyList()
+        }
 
-        // De-duplicate inside the same page by mobile number.
+        // Keep rows that have at least one of name / designation / mobile, and
+        // de-duplicate inside the page (by mobile, or by name + designation when there is no mobile).
         val seen = HashSet<String>()
-        return rows.filter { seen.add(it.mobile) }
+        return rows.filter { it.name.isNotBlank() || it.designation.isNotBlank() || it.mobile.isNotBlank() }
+            .filter { seen.add(dedupeKey(it)) }
     }
+
+    /** Same person = same mobile; without a mobile, same name + designation. */
+    fun dedupeKey(r: ParsedRow): String =
+        if (r.mobile.isNotBlank()) "m:" + r.mobile
+        else "n:" + r.name.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "") + "|" +
+            r.designation.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
 
     // ------------------------------------------------------------------ mobiles
 
@@ -162,7 +171,9 @@ object TableParser {
             if (Col.MOBILE !in types && Col.DESIGNATION !in types && Col.NAME !in types) continue
             val bottom = band.maxOf { it.box.bottom }
             val below = mobiles.filter { it.span.top > bottom - wh * 0.3f }
-            if (below.isEmpty()) continue
+            // A header with no mobile numbers under it still counts if it has a Name or Designation column.
+            if (below.isEmpty() && Col.NAME !in types && Col.DESIGNATION !in types) continue
+            if (below.isEmpty() && words.none { it.box.top > bottom }) continue
             // How many of the numbers below line up with the header's mobile column?
             val mobCol = cols.firstOrNull { it.type == Col.MOBILE }
             val aligned = if (mobCol != null) below.count {
@@ -213,8 +224,18 @@ object TableParser {
     private fun parseWithHeader(all: List<OcrWord>, mobiles: List<Anchor>, header: HeaderResult, h: Float): List<ParsedRow> {
         val cols = header.columns.sortedBy { it.left }
         val anchorsBelow = mobiles.filter { it.span.top > header.bottom - h * 0.3f }
-        if (anchorsBelow.isEmpty()) return emptyList()
-        val lastY = anchorsBelow.maxOf { it.span.bottom } + h * 3
+        // The table ends at the first big empty vertical gap (e.g. before "Kindly acknowledge…").
+        val below = all.filter { it.box.cy > header.bottom }.sortedBy { it.box.cy }
+        var cut = Float.MAX_VALUE
+        for (i in 1 until below.size) {
+            if (below[i].box.cy - below[i - 1].box.cy > h * 4f) { cut = below[i - 1].box.bottom + h; break }
+        }
+        val lastMobile = anchorsBelow.maxOfOrNull { it.span.bottom }
+        val lastY = when {
+            cut != Float.MAX_VALUE -> if (lastMobile != null) max(cut, lastMobile + h) else cut
+            lastMobile != null -> lastMobile + h * 3
+            else -> Float.MAX_VALUE
+        }
         val data = all.filter { it.box.cy > header.bottom && it.box.cy < lastY }
 
         // Column boundaries: inside the gap between header i and header i+1, choose the x
@@ -232,7 +253,7 @@ object TableParser {
 
         val mobCol = cols.firstOrNull { it.type == Col.MOBILE }
         val anchors = anchorsBelow.filter { mobCol == null || colOf(it.word) === mobCol || abs(it.span.cx - mobCol.left) < h * 10 }
-            .ifEmpty { anchorsBelow }
+            .ifEmpty { anchorsBelow }.toMutableList()
 
         // Extend each row's vertical span with its SL number.
         val slCol = cols.firstOrNull { it.type == Col.SL }
@@ -252,8 +273,13 @@ object TableParser {
                 a.serial = sw.second
                 a.span = a.span.union(Box(a.span.left, sw.first.box.top, a.span.right, sw.first.box.bottom))
             }
+            // A serial number with no mobile beside it is still a row (mobile missing).
+            for ((w, sl) in slWords) if (w !in usedW) {
+                anchors += Anchor("", w.box, w).apply { serial = sl }
+            }
         }
 
+        val leftovers = ArrayList<Pair<Col, OcrWord>>()
         for (w in data) {
             val c = colOf(w)
             if (c.type != Col.NAME && c.type != Col.DESIGNATION) continue
@@ -267,15 +293,51 @@ object TableParser {
                 if (d < bestD) { bestD = d; best = a }
             }
             if (best != null && bestD <= h * 2.2f) best.words.getOrPut(c.type) { mutableListOf() } += w
+            else leftovers += c.type to w
         }
+        anchors += rowsFromLeftovers(leftovers, h)
 
-        return anchors.map { a ->
+        return anchors.sortedBy { it.span.cy }.map { a ->
             ParsedRow(
                 serial = a.serial,
                 name = cleanName(joinWords(a.words[Col.NAME].orEmpty(), h)),
                 designation = cleanText(joinWords(a.words[Col.DESIGNATION].orEmpty(), h)),
                 mobile = a.mobile
             )
+        }
+    }
+
+    /**
+     * Name / designation text that belongs to no mobile or serial → rows of their own.
+     * Each line that has a designation (or, if none do, a name) starts a row; other lines
+     * join the nearest row line.
+     */
+    private fun rowsFromLeftovers(left: List<Pair<Col, OcrWord>>, h: Float): List<Anchor> {
+        if (left.isEmpty()) return emptyList()
+        class L(val words: MutableList<Pair<Col, OcrWord>>) {
+            val cy get() = words.map { it.second.box.cy }.average().toFloat()
+            fun has(c: Col) = words.any { it.first == c }
+        }
+        val lines = ArrayList<L>()
+        for (p in left.sortedBy { it.second.box.cy }) {
+            val l = lines.lastOrNull()
+            if (l != null && abs(l.cy - p.second.box.cy) < h * 0.55f) l.words += p else lines += L(mutableListOf(p))
+        }
+        val starter = if (lines.any { it.has(Col.DESIGNATION) }) Col.DESIGNATION else Col.NAME
+        val starts = lines.filter { it.has(starter) }
+        val groups = LinkedHashMap<L, MutableList<L>>()
+        starts.forEach { groups[it] = mutableListOf(it) }
+        for (l in lines) if (l !in groups) {
+            val near = starts.minByOrNull { abs(it.cy - l.cy) }
+            if (near != null && abs(near.cy - l.cy) <= h * 1.6f) groups[near]!! += l
+            else groups[l] = mutableListOf(l)
+        }
+        return groups.values.map { g ->
+            val ws = g.flatMap { it.words }
+            val box = ws.map { it.second.box }.reduce { a, b -> a.union(b) }
+            Anchor("", box, ws.first().second).apply {
+                for ((c, w) in ws) words.getOrPut(c) { mutableListOf() } += w
+            }
         }
     }
 

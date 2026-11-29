@@ -67,7 +67,7 @@ object InfoDialogs {
         listOf(
             Row("1", "Scan the sheet", "Tap the round Scan button. Hold the page flat in good light; the scanner finds the edges and crops automatically. You can add several pages."),
             Row("2", "Or pick photos", "Tap Gallery to read sheets you already photographed, or share an image to Tracker Collector from any app."),
-            Row("3", "Check and save", "SL, name, designation and mobile number are read for every row. Untick wrong rows and tap Save. Numbers already saved are skipped as duplicates."),
+            Row("3", "Check and save", "SL, name, designation and mobile number are read for every row — if one of them is missing, the rest is still saved. Untick wrong rows and tap Save. Entries already saved are skipped as duplicates."),
             Row("4", "Fix if needed", "Tap any entry to edit or delete it. Use + to add an entry by hand. Search finds name, designation or mobile."),
             Row("5", "Preview and export", "Preview shows the exact Excel and Word layout. Tap Excel or Word to save the file to Download/TrackerCollector and open or share it."),
             Row("6", "Updates", "When a new version is out you get a notification. Tap Download — the APK is saved in Download/TrackerCollector and the installer opens.")

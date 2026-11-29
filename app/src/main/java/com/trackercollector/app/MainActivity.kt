@@ -32,6 +32,7 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import com.trackercollector.app.core.ParsedRow
+import com.trackercollector.app.core.TableParser
 import com.trackercollector.app.data.Record
 import com.trackercollector.app.data.RecordDb
 import com.trackercollector.app.databinding.ActivityMainBinding
@@ -356,9 +357,13 @@ class MainActivity : AppCompatActivity() {
             var duplicates = 0
             withContext(Dispatchers.IO) {
                 for (r in found) {
-                    val m = RecordDb.normalizeMobile(r.mobile) ?: continue
-                    if (!seen.add(m) || db.mobileExists(m)) duplicates++
-                    else fresh += r.copy(mobile = m)
+                    // Keep whatever was found: a row may lack the mobile, the name or the designation.
+                    val m = RecordDb.normalizeMobile(r.mobile).orEmpty()
+                    val row = r.copy(mobile = m)
+                    if (row.name.isBlank() && row.designation.isBlank() && m.isBlank()) continue
+                    val rec = Record(serial = row.serial, name = row.name, designation = row.designation, mobile = m)
+                    if (!seen.add(TableParser.dedupeKey(row)) || db.isDuplicate(rec)) duplicates++
+                    else fresh += row
                 }
             }
             hideProgress()
@@ -366,7 +371,7 @@ class MainActivity : AppCompatActivity() {
                 fresh.isEmpty() && duplicates > 0 -> info("No new entries", "All $duplicates entries in this scan are already saved (duplicates skipped).")
                 fresh.isEmpty() -> info(
                     "Nothing found",
-                    "No mobile numbers could be read" + (if (failed > 0) " ($failed page(s) failed)" else "") +
+                    "No names, designations or mobile numbers could be read" + (if (failed > 0) " ($failed page(s) failed)" else "") +
                         ".\n\nTips: keep the page flat, fill the frame with the table, and use good light."
                 )
                 else -> showReviewDialog(fresh, duplicates)
@@ -380,7 +385,7 @@ class MainActivity : AppCompatActivity() {
                 if (r.serial.isNotBlank()) append(r.serial).append(". ")
                 append(r.name.ifBlank { "(no name)" })
                 append("\n").append(r.designation.ifBlank { "(no designation)" })
-                append(" • ").append(r.mobile)
+                append(" • ").append(r.mobile.ifBlank { "(no mobile)" })
             }
         }.toTypedArray()
         val checked = BooleanArray(rows.size) { true }
@@ -446,9 +451,14 @@ class MainActivity : AppCompatActivity() {
         val dialog = builder.create()
         dialog.setOnShowListener {
             dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                val mobile = RecordDb.normalizeMobile(d.edtMobile.text.toString())
+                val rawMobile = d.edtMobile.text.toString().trim()
+                val mobile = if (rawMobile.isEmpty()) "" else RecordDb.normalizeMobile(rawMobile)
                 if (mobile == null) {
-                    d.edtMobile.error = "Enter a valid 11-digit mobile number"
+                    d.edtMobile.error = "Enter a valid 11-digit mobile number (or leave empty)"
+                    return@setOnClickListener
+                }
+                if (mobile.isEmpty() && d.edtName.text.isNullOrBlank() && d.edtDesignation.text.isNullOrBlank()) {
+                    d.edtName.error = "Enter a name, designation or mobile number"
                     return@setOnClickListener
                 }
                 val rec = Record(
@@ -461,7 +471,8 @@ class MainActivity : AppCompatActivity() {
                 )
                 val ok = if (existing == null) db.insert(rec) else db.update(rec)
                 if (!ok) {
-                    d.edtMobile.error = "This mobile number is already saved"
+                    if (mobile.isEmpty()) d.edtName.error = "This name and designation are already saved"
+                    else d.edtMobile.error = "This mobile number is already saved"
                     return@setOnClickListener
                 }
                 dialog.dismiss()
