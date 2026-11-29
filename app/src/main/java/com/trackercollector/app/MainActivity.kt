@@ -256,7 +256,8 @@ class MainActivity : AppCompatActivity() {
             .setGalleryImportAllowed(true)
             .setPageLimit(20)
             .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            // BASE = crop / rotate only, no colour filters or image clean-up after scanning.
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_BASE)
             .build()
         GmsDocumentScanning.getClient(options)
             .getStartScanIntent(this)

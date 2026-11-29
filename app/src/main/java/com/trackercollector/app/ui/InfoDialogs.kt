@@ -83,8 +83,7 @@ object InfoDialogs {
             Row("◎", "Text recognition", "Google ML Kit Text Recognition — works offline on the phone"),
             Row("▣", "Document scanner", "Google ML Kit Document Scanner"),
             Row("◆", "Design", "Material Design 3 components for Android")
-        ),
-        "GitHub", REPO_URL
+        )
     )
 
     fun version(a: Activity, onCheckUpdate: () -> Unit) {
@@ -110,8 +109,7 @@ object InfoDialogs {
                 Row("2", "No duplicates", "Each mobile number is saved only once, even if the same sheet is scanned again."),
                 Row("3", "Excel & Word", "Exports the list as .xlsx and .docx with SL, Name of Customer, Customer Designation and Mobile Number."),
                 Row("4", "Private", "Everything is processed and stored on your phone. Nothing is uploaded.")
-            ),
-            "Website", REPO_URL
+            )
         )
     }
 }
